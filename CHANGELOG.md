@@ -2,6 +2,22 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 20, 2026
+
+- Fix: effects that darken the picture take off exactly what they do on the PS2 (up to 2 of 255 too little before).
+- Fix: an attack's afterimage that passes close by the camera is always drawn from the right picture.
+- A changed Internal Resolution is taken between two frames, so no half-drawn picture shows.
+- Internal: the heat haze moves by the game's own time, not the display's.
+- Internal: save states & the lens flare read the new renderer's buffers directly.
+- Internal: the finished picture goes to the window as it is, without a full-screen copy in between.
+- Fix: a cutscene's depth reset and a few rare effect blends, which the new renderer left out, are drawn as on the PS2.
+- Internal: the new renderer plans each draw straight from the game's own settings, without replaying the PS2 GPU's vertex queue.
+- Precise Depth now uses the game's own exact depths, instead of working them out again from the rounded ones.
+- Internal: big characters draw whole from their native programs, none of their model through PS2 packets any more.
+- Internal: the new renderer's frame is the game's own, not the display's refresh, so a replay draws the same pictures at any speed.
+- Fix: the sun's lens flare no longer shines through what hides it at the screen's left edge.
+- Internal: a live controller, keyboard or mouse no longer reaches a replay.
+
 ## December 18, 2026
 
 - Internal: 42 more functions with 60 FPS rules (weapon & prop states, the shared movement & turning steps, the action button prompts, Gene's mode 1) run natively, with those rules built in, after matching the game's code in the lab and on every checked call in replays.
