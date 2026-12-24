@@ -127,8 +127,7 @@ else()
             # subsystem SDL3 needs none of X11 / Wayland, and it keeps the joystick, gamepad, haptic, hidapi and
             # events pieces the controllers use. Windows keeps its video subsystem as before. The new renderer
             # (PS2X_ENABLE_SDL_GPU) needs the video subsystem for SDL_GPU and, since the swap's step 4 D, the game window
-            # (ps2_host.cpp, KAMITE_NEW_RENDERER=1): X11 (libX11 is loaded at run time; PCSX2's GS beside presents into an
-            # X11 child of it), the offscreen and dummy drivers; no Wayland yet.
+            # (ps2_host.cpp): X11 (libX11 is loaded at run time), the offscreen and dummy drivers; no Wayland yet.
             if(PS2X_ENABLE_SDL_GPU)
                 set(SDL_VIDEO ON CACHE BOOL "" FORCE)
                 foreach(subsystem WAYLAND KMSDRM OPENGL)
@@ -458,23 +457,12 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_game_menu.cpp
     src/lib/ps2_hotkeys.cpp
     src/lib/ps2_audio_vag.cpp
-    src/lib/gs/ps2_gs_memory.cpp
     src/lib/gs/gs_frontend.cpp
     src/lib/gs/gs_frame_list.cpp
-    src/lib/gs/gs_cpu_backend.cpp
-    src/lib/gs/gs_recording.cpp
-    src/lib/gs/gs_threaded_backend.cpp
     src/lib/gs/gs_list_backend.cpp
-    src/lib/gs/gs_pcsx2_backend.cpp
-    src/lib/gs/gs_shader_notice_draw.cpp
+    src/lib/gs/gs_settings.cpp
     src/lib/ipu/ps2_ipu.c
     src/lib/ipu/ps2_ipu_glue.c
-    src/lib/gs/gs_swizzle.cpp
-    src/lib/gs/gs_cpu_raster.cpp
-    src/lib/gs/gs_band_pool.cpp
-    src/lib/gs/gpu/gs_gl.cpp
-    src/lib/gs/gpu/gs_gpu_backend.cpp
-    src/lib/gs/gpu/gs_gpu_shaders.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_async_vif.cpp
     src/lib/ps2_memory.cpp
@@ -692,8 +680,6 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebI
     if(MSVC)
         set_source_files_properties(
             src/lib/gs/gs_frontend.cpp
-            src/lib/gs/gs_cpu_backend.cpp
-            src/lib/gs/gs_cpu_raster.cpp
             PROPERTIES COMPILE_OPTIONS "/fp:precise;/Zi")
     endif()
 
@@ -789,16 +775,6 @@ if(KAMITE_BUILD_TESTS)
     endif()
     add_test(NAME prologic_decoder_test COMMAND prologic_decoder_test)
 
-    # The PCSX2 GS's "Preparing shaders" notice (runtime/gs/gs_shader_notice.h): when it shows, its text and bar, the
-    # shader count read from PCSX2's cache index files. Header-only: nothing else is linked.
-    add_executable(shader_notice_test test/shader_notice_test.cpp)
-    target_include_directories(shader_notice_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    set_target_properties(shader_notice_test PROPERTIES EXCLUDE_FROM_ALL FALSE)
-    if(MSVC)
-        target_compile_options(shader_notice_test PRIVATE /W3 /utf-8)
-    endif()
-    add_test(NAME shader_notice_test COMMAND shader_notice_test)
-
     # Keeping the display awake on Linux (runtime/keep_awake.h: issue #12, the screen blanking during play with a
     # controller). keep_awake_test: the calls' order and fallback on a fake bus; keep_awake_bus: the real libdbus path
     # against a private dbus-daemon with fake desktop services, and the game's own call (test/keep_awake_bus.py; skipped
@@ -825,11 +801,11 @@ if(KAMITE_BUILD_TESTS)
         endif()
         set_tests_properties(keep_awake_bus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
         add_test(NAME keep_awake_x11
-            COMMAND "${CMAKE_SOURCE_DIR}/thirdparty/pcsx2-gs/test/run_smoke.sh" "$<TARGET_FILE:keep_awake_test>" x11)
+            COMMAND "${CMAKE_SOURCE_DIR}/tools/linux/run_in_xvfb.sh" "$<TARGET_FILE:keep_awake_test>" x11)
         # Always a fresh Xvfb (KAMITE_SMOKE_XVFB=1): on a desktop's own display a moving mouse would reset idle too.
         set_tests_properties(keep_awake_x11 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT KAMITE_SMOKE_XVFB=1)
         add_test(NAME keep_awake_entry_x11
-            COMMAND "${CMAKE_SOURCE_DIR}/thirdparty/pcsx2-gs/test/run_smoke.sh" "$<TARGET_FILE:keep_awake_test>" entry-x11)
+            COMMAND "${CMAKE_SOURCE_DIR}/tools/linux/run_in_xvfb.sh" "$<TARGET_FILE:keep_awake_test>" entry-x11)
         set_tests_properties(keep_awake_entry_x11 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
             ENVIRONMENT KAMITE_SMOKE_XVFB=1) # its session bus: one of its own that never answers
         add_test(NAME keep_awake_x11_lost

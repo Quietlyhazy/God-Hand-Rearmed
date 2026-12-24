@@ -1,8 +1,6 @@
-// The port's overlays drawn with Dear ImGui (the swap's step 4 D2): the in-game menu (Pcsx2GsUi), the hitbox lines and
-// labels, the port's own screens (Options / Controls: Pcsx2GsScreenItem), the OSD (messages, F3's FPS line). One source
-// compiled twice: into pcsx2gs (compat/HostStubs.cpp: PCSX2's GS draws it until step 5) and into GHR (host_ui.cpp: the
-// new renderer's ImGui on SDL_GPU). Moved from HostStubs.cpp unchanged but for the names; each build keeps its own copy
-// of the state (pcsx2gs's symbols are hidden / a DLL's own), and the GHR side feeds both (gs_pcsx2_backend.cpp).
+// The port's overlays drawn with Dear ImGui (the swap's step 4 D2): the in-game menu (Ps2xUi), the hitbox lines and
+// labels, the port's own screens (Options / Controls: Ps2xScreenItem), the OSD (messages, F3's FPS line). host_ui.cpp has
+// the context they are drawn in.
 #include "kamite/render/ui/overlay_ui.h"
 
 #include "imgui.h"
@@ -22,7 +20,7 @@ namespace kamite::overlay_ui
 {
 namespace
 {
-    // On-screen text (set_osd), drawn by ImGuiManager::RenderOSD on the GS thread.
+    // On-screen text (set_osd), drawn on the thread that presents.
     std::mutex g_osdMutex;
     std::string g_osdTop;
     std::string g_osdBottom;
@@ -30,30 +28,39 @@ namespace
     float g_osdTopAlpha = 1.0f;
     ImFont *g_osdFont = nullptr;
 
-    // In-game menu (set_menu / menu_input): drawn by RenderOSD on the GS thread, input applied in NewFrame.
+    // In-game menu (set_menu / menu_input): drawn on the thread that presents.
     std::mutex g_menuMutex;
-    Pcsx2GsMenuFn g_menuDraw = nullptr;
+    Ps2xMenuFn g_menuDraw = nullptr;
     void *g_menuUser = nullptr;
-    Pcsx2GsMenuInput g_menuInput{};
+    Ps2xMenuInput g_menuInput{};
     float g_menuWheel = 0.0f;
 
-    // Overlay lines (set_overlay, any thread -> RenderOSD on the GS thread). pcsx2gs (Kamite): the hitbox overlay.
+    // The hitbox overlay's lines and labels (SetOverlay, SetOverlayText: any thread): the last ones set, and those of the last pictures
+    // (OverlayForPicture), which reach the window a varying time after the game went on to the next.
+    struct Overlay
+    {
+        uint32_t number = 0;           // the picture's (OverlayForPicture)
+        std::vector<float> lines;      // x0 y0 x1 y1 per line, GS pixels
+        std::vector<uint32_t> colors;  // per line, R in the low byte
+        std::vector<float> textXY;     // x y per label, GS pixels
+        std::vector<uint32_t> textColors;
+        std::vector<std::string> texts;
+    };
     std::mutex g_overlayMutex;
-    std::vector<float> g_overlayLines;      // x0 y0 x1 y1 per line, GS pixels
-    std::vector<uint32_t> g_overlayColors;  // per line, R in the low byte
-    std::vector<float> g_overlayTextXY;     // x y per label, GS pixels (guarded by g_overlayMutex too)
-    std::vector<uint32_t> g_overlayTextColors;
-    std::vector<std::string> g_overlayTexts;
-    float g_sceneOffset[2] = {2048.0f - 320.0f, 2048.0f - 224.0f}; // GS thread: the scene draws' XYOFFSET, pixels
-    float g_presentRect[4] = {};             // GS thread: the frame's place in the window at the last present
-    float g_presentSize[2] = {640.0f, 448.0f}; // GS thread: the frame's size in GS pixels
+    Overlay g_overlaySet;
+    Overlay g_overlayPictures[8];
+    uint32_t g_overlayNumber = 0;  // the last one given
+    uint32_t g_overlayPicture = 0; // the drawing thread: SetOverlayPicture
+    float g_sceneOffset[2] = {2048.0f - 320.0f, 2048.0f - 224.0f}; // the drawing thread: the scene draws' XYOFFSET, pixels
+    float g_presentRect[4] = {};             // the drawing thread: the frame's place in the window at the last present
+    float g_presentSize[2] = {640.0f, 448.0f}; // the drawing thread: the frame's size in GS pixels
     std::mutex g_presentMutex;               // g_presentShared, for PresentRect (other threads)
     float g_presentShared[4] = {};
 
 
-    // The port's own screen (set_screen, any thread -> RenderOSD on the GS thread): the OPTIONS screen's text.
+    // The port's own screen (SetScreen, any thread): the OPTIONS screen's text.
     std::mutex g_screenMutex;
-    std::vector<Pcsx2GsScreenItem> g_screenItems;
+    std::vector<Ps2xScreenItem> g_screenItems;
     std::string g_screenStrings;  // the items' strings (ends with a 0)
     uint32_t g_screenStale = 0;   // presents since the list was last sent
     std::vector<float> g_screenDrawn; // each item's place at the last draw (x0 y0 x1 y1, client pixels; 0s: none)
@@ -63,8 +70,8 @@ namespace
         ImFont *font = nullptr;
         float capRatio = 0.7f; // cap height / font size ('H')
     };
-    std::vector<std::pair<std::string, ScreenFont>> g_screenFonts; // GS thread, by path (font nullptr = failed)
-    std::vector<std::pair<std::string, ImTextureData *>> g_screenImages; // GS thread, by path (nullptr = failed)
+    std::vector<std::pair<std::string, ScreenFont>> g_screenFonts; // the drawing thread, by path (font nullptr = failed)
+    std::vector<std::pair<std::string, ImTextureData *>> g_screenImages; // the drawing thread, by path (nullptr = failed)
 
     int UiBeginWindow(const char *title, int *open, float width, float height)
     {
@@ -160,8 +167,7 @@ namespace
             if (io.KeyCtrl)
                 step *= 0.1f;
             int ticks = 0;
-            // the wheel is the slider's while it is hovered (SetItemKeyOwner returns this from ImGui 1.92.9 on; the owner
-            // check gives the same on both ImGui versions this file is built with: pcsx2gs's and GHR's)
+            // the wheel is the slider's while it is hovered (SetItemKeyOwner itself returns this from ImGui 1.92.9 on)
             const ImGuiID item = ImGui::GetItemID();
             ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
             if (item != 0 && ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) == item && io.MouseWheel != 0.0f)
@@ -201,7 +207,7 @@ namespace
         return changed ? 1 : 0;
     }
 
-    const Pcsx2GsUi g_ui = {4u, UiBeginWindow, UiEndWindow, UiBeginTabBar, UiEndTabBar, UiBeginTab, UiEndTab, UiText,
+    const Ps2xUi g_ui = {UiBeginWindow, UiEndWindow, UiBeginTabBar, UiEndTabBar, UiBeginTab, UiEndTab, UiText,
                             UiTextWrapped, UiTextDisabled, UiTextColored, UiHeading, UiCheckbox, UiButton, UiSameLine,
                             UiSeparator, UiSpacing, UiBeginChild, UiEndChild, UiPushId, UiPopId, UiCombo, UiRadio,
                             UiSmallButton, UiSeparatorText, UiIndent, UiUnindent, UiSetNextWidth, UiBeginDisabled,
@@ -239,7 +245,7 @@ namespace
     // The latest menu input as ImGui events (ImGui drops the ones that repeat the current state).
     void ApplyMenuInput()
     {
-        Pcsx2GsMenuInput input;
+        Ps2xMenuInput input;
         float wheel;
         bool active;
         {
@@ -251,31 +257,31 @@ namespace
         }
         ImGuiIO &io = ImGui::GetIO();
         if (!active)
-            input = Pcsx2GsMenuInput{-FLT_MAX, -FLT_MAX, 0u, 0.0f, 0u, 0u};
+            input = Ps2xMenuInput{-FLT_MAX, -FLT_MAX, 0u, 0.0f, 0u, 0u};
         io.AddMousePosEvent(input.mouse_x, input.mouse_y);
         for (int button = 0; button < 3; ++button)
             io.AddMouseButtonEvent(button, (input.mouse_buttons >> button) & 1u);
         if (wheel != 0.0f)
             io.AddMouseWheelEvent(0.0f, wheel);
         const auto key = [&](ImGuiKey imguiKey, uint32_t bits, uint32_t bit) { io.AddKeyEvent(imguiKey, (bits & bit) != 0u); };
-        key(ImGuiKey_UpArrow, input.keys, PCSX2GS_KEY_UP);
-        key(ImGuiKey_DownArrow, input.keys, PCSX2GS_KEY_DOWN);
-        key(ImGuiKey_LeftArrow, input.keys, PCSX2GS_KEY_LEFT);
-        key(ImGuiKey_RightArrow, input.keys, PCSX2GS_KEY_RIGHT);
-        key(ImGuiKey_Enter, input.keys, PCSX2GS_KEY_ENTER);
-        key(ImGuiKey_Space, input.keys, PCSX2GS_KEY_SPACE);
-        key(ImGuiKey_Escape, input.keys, PCSX2GS_KEY_ESCAPE);
-        key(ImGuiKey_Tab, input.keys, PCSX2GS_KEY_TAB);
-        key(ImGuiMod_Shift, input.keys, PCSX2GS_KEY_SHIFT);
-        key(ImGuiMod_Ctrl, input.keys, PCSX2GS_KEY_CTRL);
-        key(ImGuiKey_GamepadDpadUp, input.pad, PCSX2GS_PAD_UP);
-        key(ImGuiKey_GamepadDpadDown, input.pad, PCSX2GS_PAD_DOWN);
-        key(ImGuiKey_GamepadDpadLeft, input.pad, PCSX2GS_PAD_LEFT);
-        key(ImGuiKey_GamepadDpadRight, input.pad, PCSX2GS_PAD_RIGHT);
-        key(ImGuiKey_GamepadFaceDown, input.pad, PCSX2GS_PAD_ACCEPT);
-        key(ImGuiKey_GamepadFaceRight, input.pad, PCSX2GS_PAD_BACK);
-        key(ImGuiKey_GamepadL1, input.pad, PCSX2GS_PAD_L1);
-        key(ImGuiKey_GamepadR1, input.pad, PCSX2GS_PAD_R1);
+        key(ImGuiKey_UpArrow, input.keys, PS2X_UI_KEY_UP);
+        key(ImGuiKey_DownArrow, input.keys, PS2X_UI_KEY_DOWN);
+        key(ImGuiKey_LeftArrow, input.keys, PS2X_UI_KEY_LEFT);
+        key(ImGuiKey_RightArrow, input.keys, PS2X_UI_KEY_RIGHT);
+        key(ImGuiKey_Enter, input.keys, PS2X_UI_KEY_ENTER);
+        key(ImGuiKey_Space, input.keys, PS2X_UI_KEY_SPACE);
+        key(ImGuiKey_Escape, input.keys, PS2X_UI_KEY_ESCAPE);
+        key(ImGuiKey_Tab, input.keys, PS2X_UI_KEY_TAB);
+        key(ImGuiMod_Shift, input.keys, PS2X_UI_KEY_SHIFT);
+        key(ImGuiMod_Ctrl, input.keys, PS2X_UI_KEY_CTRL);
+        key(ImGuiKey_GamepadDpadUp, input.pad, PS2X_UI_PAD_UP);
+        key(ImGuiKey_GamepadDpadDown, input.pad, PS2X_UI_PAD_DOWN);
+        key(ImGuiKey_GamepadDpadLeft, input.pad, PS2X_UI_PAD_LEFT);
+        key(ImGuiKey_GamepadDpadRight, input.pad, PS2X_UI_PAD_RIGHT);
+        key(ImGuiKey_GamepadFaceDown, input.pad, PS2X_UI_PAD_ACCEPT);
+        key(ImGuiKey_GamepadFaceRight, input.pad, PS2X_UI_PAD_BACK);
+        key(ImGuiKey_GamepadL1, input.pad, PS2X_UI_PAD_L1);
+        key(ImGuiKey_GamepadR1, input.pad, PS2X_UI_PAD_R1);
     }
 
     ImageLoader g_imageLoader = nullptr; // the side's PNG loader (SetImageLoader)
@@ -285,7 +291,7 @@ namespace
     }
 }
 
-// --- the port's own screen (pcsx2gs_set_screen): text in the port's fonts, triangles, boxes ---
+// --- the port's own screen (SetScreen): text in the port's fonts, triangles, boxes ---
 namespace
 {
     // One UTF-8 code point (a broken sequence reads as U+FFFD).
@@ -313,7 +319,7 @@ namespace
         return c;
     }
 
-    // A font file, loaded on first use (GS thread; ImGui 1.92 adds fonts mid-frame).
+    // A font file, loaded on first use (ImGui 1.92 adds fonts mid-frame).
     ScreenFont *ScreenFontFor(const char *path)
     {
         if (!path || !*path)
@@ -340,8 +346,8 @@ namespace
         return &f;
     }
 
-    float g_lastTextEnd = 0.0f; // the right end of the last text item drawn (PCSX2GS_ALIGN_AFTER_TEXT), pixels
-    float g_lastLeft = 0.0f;    // the left end of the last text or image drawn (PCSX2GS_ALIGN_BEFORE_LAST), pixels
+    float g_lastTextEnd = 0.0f; // the right end of the last text item drawn (PS2X_UI_ALIGN_AFTER_TEXT), pixels
+    float g_lastLeft = 0.0f;    // the left end of the last text or image drawn (PS2X_UI_ALIGN_BEFORE_LAST), pixels
 
     struct ScreenRun
     {
@@ -401,7 +407,7 @@ namespace
         }
     }
 
-    void DrawScreenText(ImDrawList *list, const Pcsx2GsScreenItem &item, const char *text, const char *fontPath, float x0,
+    void DrawScreenText(ImDrawList *list, const Ps2xScreenItem &item, const char *text, const char *fontPath, float x0,
                         float y0, float w, float h, float *drawn)
     {
         const float cap = item.size * h;
@@ -430,10 +436,10 @@ namespace
             width = item.max_width * h;
         }
         const ImFontGlyph *capH = run.baked->FindGlyph(static_cast<ImWchar>('H'));
-        float x = item.align == PCSX2GS_ALIGN_BEFORE_LAST ? g_lastLeft - item.x * h - width
-                  : item.align == PCSX2GS_ALIGN_AFTER_TEXT
+        float x = item.align == PS2X_UI_ALIGN_BEFORE_LAST ? g_lastLeft - item.x * h - width
+                  : item.align == PS2X_UI_ALIGN_AFTER_TEXT
                       ? g_lastTextEnd + item.x * h
-                      : x0 + item.x * w - (item.align == PCSX2GS_ALIGN_CENTRE ? 0.5f * width : item.align == PCSX2GS_ALIGN_RIGHT ? width : 0.0f);
+                      : x0 + item.x * w - (item.align == PS2X_UI_ALIGN_CENTRE ? 0.5f * width : item.align == PS2X_UI_ALIGN_RIGHT ? width : 0.0f);
         float top = y0 + item.y * h - (capH ? capH->Y1 : run.baked->Ascent) * run.scale;
         if (item.blur <= 0.0f)
         {
@@ -455,7 +461,7 @@ namespace
         drawn[3] = y0 + item.y * h;
     }
 
-    void DrawScreenTriangle(ImDrawList *list, const Pcsx2GsScreenItem &item, float x0, float y0, float w, float h)
+    void DrawScreenTriangle(ImDrawList *list, const Ps2xScreenItem &item, float x0, float y0, float w, float h)
     {
         ImVec2 p[3] = {ImVec2(x0 + item.x * w, y0 + item.y * h), ImVec2(x0 + item.x1 * w, y0 + item.y1 * h),
                        ImVec2(x0 + item.x2 * w, y0 + item.y2 * h)};
@@ -492,9 +498,9 @@ namespace
         list->_FringeScale = fringe;
     }
 
-    void DrawScreenRect(ImDrawList *list, const Pcsx2GsScreenItem &item, float x0, float y0, float w, float h)
+    void DrawScreenRect(ImDrawList *list, const Ps2xScreenItem &item, float x0, float y0, float w, float h)
     {
-        const ImVec2 a(item.align == PCSX2GS_ALIGN_AFTER_TEXT ? g_lastTextEnd + item.x * h : x0 + item.x * w, y0 + item.y * h),
+        const ImVec2 a(item.align == PS2X_UI_ALIGN_AFTER_TEXT ? g_lastTextEnd + item.x * h : x0 + item.x * w, y0 + item.y * h),
             b(x0 + item.x1 * w, y0 + item.y1 * h);
         if (b.x <= a.x)
             return;
@@ -594,10 +600,10 @@ namespace
         return tex;
     }
 
-    void DrawScreenImage(ImDrawList *list, const Pcsx2GsScreenItem &item, const char *path, float x0, float y0, float w, float h,
+    void DrawScreenImage(ImDrawList *list, const Ps2xScreenItem &item, const char *path, float x0, float y0, float w, float h,
                          float *drawn)
     {
-        const bool before = item.align == PCSX2GS_ALIGN_BEFORE_LAST, after = item.align == PCSX2GS_ALIGN_AFTER_TEXT;
+        const bool before = item.align == PS2X_UI_ALIGN_BEFORE_LAST, after = item.align == PS2X_UI_ALIGN_AFTER_TEXT;
         const float left = after ? g_lastTextEnd + item.x * h : 0.0f;
         const float right = before ? g_lastLeft - item.x * h : after ? left + item.x1 * h : x0 + item.x1 * w;
         const ImVec2 a(before ? right - item.x1 * h : after ? left : x0 + item.x * w, y0 + item.y * h), b(right, y0 + item.y1 * h);
@@ -630,7 +636,7 @@ namespace
     // A line (the BUTTON MAPPING page's leaders): an image laid along it when there is one (a brushed stroke, its u
     // range x2..y2), else a plain anti-aliased line. The image is kept at full size (it is stretched along lines of any
     // length; its height is the stroke's).
-    void DrawScreenLine(ImDrawList *list, const Pcsx2GsScreenItem &item, const char *path, float x0, float y0, float w, float h)
+    void DrawScreenLine(ImDrawList *list, const Ps2xScreenItem &item, const char *path, float x0, float y0, float w, float h)
     {
         const ImVec2 a(x0 + item.x * w, y0 + item.y * h), b(x0 + item.x1 * w, y0 + item.y1 * h);
         const float thickness = item.stroke_width * h, dx = b.x - a.x, dy = b.y - a.y;
@@ -651,7 +657,7 @@ namespace
         list->AddLine(a, b, item.fill, thickness);
     }
 
-    // RenderOSD (GS thread): the list over the picture, under the menu and the OSD.
+    // The list over the picture, under the menu and the OSD.
     void DrawScreen()
     {
         std::lock_guard<std::mutex> lock(g_screenMutex);
@@ -673,17 +679,17 @@ namespace
         g_screenDrawn.assign(4u * g_screenItems.size(), 0.0f);
         for (size_t i = 0; i < g_screenItems.size(); ++i)
         {
-            const Pcsx2GsScreenItem &item = g_screenItems[i];
+            const Ps2xScreenItem &item = g_screenItems[i];
             float *drawn = g_screenDrawn.data() + 4u * i;
-            if (item.kind == PCSX2GS_SCREEN_TEXT)
+            if (item.kind == PS2X_UI_SCREEN_TEXT)
                 DrawScreenText(list, item, str(item.text), str(item.font), x0, y0, w, h, drawn);
-            else if (item.kind == PCSX2GS_SCREEN_TRIANGLE)
+            else if (item.kind == PS2X_UI_SCREEN_TRIANGLE)
                 DrawScreenTriangle(list, item, x0, y0, w, h);
-            else if (item.kind == PCSX2GS_SCREEN_RECT)
+            else if (item.kind == PS2X_UI_SCREEN_RECT)
                 DrawScreenRect(list, item, x0, y0, w, h);
-            else if (item.kind == PCSX2GS_SCREEN_IMAGE)
+            else if (item.kind == PS2X_UI_SCREEN_IMAGE)
                 DrawScreenImage(list, item, str(item.text), x0, y0, w, h, drawn);
-            else if (item.kind == PCSX2GS_SCREEN_LINE)
+            else if (item.kind == PS2X_UI_SCREEN_LINE)
                 DrawScreenLine(list, item, str(item.text), x0, y0, w, h);
         }
         list->PopClipRect();
@@ -691,14 +697,14 @@ namespace
 
 }
 
-void SetMenu(Pcsx2GsMenuFn draw, void *user)
+void SetMenu(Ps2xMenuFn draw, void *user)
 {
     std::lock_guard<std::mutex> lock(g_menuMutex);
     g_menuDraw = draw;
     g_menuUser = user;
 }
 
-void MenuInput(const Pcsx2GsMenuInput *input)
+void MenuInput(const Ps2xMenuInput *input)
 {
     if (!input)
         return;
@@ -712,34 +718,49 @@ void SetOverlay(const float *lines, const uint32_t *colors, uint32_t count)
     std::lock_guard<std::mutex> lock(g_overlayMutex);
     if (!lines || !colors || count == 0u)
     {
-        g_overlayLines.clear();
-        g_overlayColors.clear();
+        g_overlaySet.lines.clear();
+        g_overlaySet.colors.clear();
         return;
     }
     count = std::min(count, 65536u);
-    g_overlayLines.assign(lines, lines + 4u * count);
-    g_overlayColors.assign(colors, colors + count);
+    g_overlaySet.lines.assign(lines, lines + 4u * count);
+    g_overlaySet.colors.assign(colors, colors + count);
 }
+
+uint32_t OverlayForPicture()
+{
+    std::lock_guard<std::mutex> lock(g_overlayMutex);
+    if (g_overlaySet.colors.empty() && g_overlaySet.texts.empty())
+        return 0u;
+    if (++g_overlayNumber == 0u)
+        g_overlayNumber = 1u;
+    Overlay &picture = g_overlayPictures[g_overlayNumber % std::size(g_overlayPictures)];
+    picture = g_overlaySet;
+    picture.number = g_overlayNumber;
+    return g_overlayNumber;
+}
+
+void SetOverlayPicture(uint32_t number) { g_overlayPicture = number; }
 
 void SetOverlayText(const float *xy, const uint32_t *colors, const char *texts, uint32_t count)
 {
     std::lock_guard<std::mutex> lock(g_overlayMutex);
-    g_overlayTextXY.clear();
-    g_overlayTextColors.clear();
-    g_overlayTexts.clear();
+    g_overlaySet.textXY.clear();
+    g_overlaySet.textColors.clear();
+    g_overlaySet.texts.clear();
     if (!xy || !colors || !texts || count == 0u)
         return;
     count = std::min(count, 256u);
-    g_overlayTextXY.assign(xy, xy + 2u * count);
-    g_overlayTextColors.assign(colors, colors + count);
+    g_overlaySet.textXY.assign(xy, xy + 2u * count);
+    g_overlaySet.textColors.assign(colors, colors + count);
     for (uint32_t i = 0; i < count; ++i)
     {
-        g_overlayTexts.emplace_back(texts);
-        texts += g_overlayTexts.back().size() + 1u;
+        g_overlaySet.texts.emplace_back(texts);
+        texts += g_overlaySet.texts.back().size() + 1u;
     }
 }
 
-void SetScreen(const Pcsx2GsScreenItem *items, uint32_t count, const char *strings, uint32_t bytes)
+void SetScreen(const Ps2xScreenItem *items, uint32_t count, const char *strings, uint32_t bytes)
 {
     std::lock_guard<std::mutex> lock(g_screenMutex);
     g_screenStale = 0;
@@ -847,7 +868,7 @@ void ReleaseResources()
 // The menu, the overlay lines and labels, the screen, the OSD: between ImGui::NewFrame and ImGui::Render.
 void Render()
 {
-    Pcsx2GsMenuFn menu;
+    Ps2xMenuFn menu;
     void *menuUser;
     {
         std::lock_guard<std::mutex> lock(g_menuMutex);
@@ -860,7 +881,9 @@ void Render()
     {
         std::lock_guard<std::mutex> lock(g_overlayMutex);
         const float width = g_presentRect[2] - g_presentRect[0], height = g_presentRect[3] - g_presentRect[1];
-        if (!g_overlayColors.empty())
+        const Overlay &overlay = g_overlayPictures[g_overlayPicture % std::size(g_overlayPictures)];
+        const bool ours = g_overlayPicture != 0u && overlay.number == g_overlayPicture;
+        if (ours && !overlay.colors.empty())
         {
             ImDrawList *list = ImGui::GetBackgroundDrawList();
             if (width > 1.0f && height > 1.0f)
@@ -868,30 +891,30 @@ void Render()
                 const float sx = width / g_presentSize[0], sy = height / g_presentSize[1];
                 const float thickness = std::max(1.0f, std::floor(ImGui::GetIO().DisplaySize.y / 540.0f));
                 list->PushClipRect(ImVec2(g_presentRect[0], g_presentRect[1]), ImVec2(g_presentRect[2], g_presentRect[3]), true);
-                for (size_t i = 0; i < g_overlayColors.size(); ++i)
+                for (size_t i = 0; i < overlay.colors.size(); ++i)
                 {
-                    const float *l = &g_overlayLines[4 * i];
+                    const float *l = &overlay.lines[4 * i];
                     const ImVec2 a(g_presentRect[0] + (l[0] - g_sceneOffset[0]) * sx, g_presentRect[1] + (l[1] - g_sceneOffset[1]) * sy);
                     const ImVec2 b(g_presentRect[0] + (l[2] - g_sceneOffset[0]) * sx, g_presentRect[1] + (l[3] - g_sceneOffset[1]) * sy);
-                    list->AddLine(a, b, g_overlayColors[i], thickness);
+                    list->AddLine(a, b, overlay.colors[i], thickness);
                 }
                 list->PopClipRect();
             }
         }
         // the labels over the lines
-        if (!g_overlayTexts.empty() && width > 1.0f && height > 1.0f)
+        if (ours && !overlay.texts.empty() && width > 1.0f && height > 1.0f)
         {
             ImDrawList *list = ImGui::GetBackgroundDrawList();
             const float sx = width / g_presentSize[0], sy = height / g_presentSize[1];
             list->PushClipRect(ImVec2(g_presentRect[0], g_presentRect[1]), ImVec2(g_presentRect[2], g_presentRect[3]), true);
-            for (size_t i = 0; i < g_overlayTexts.size(); ++i)
+            for (size_t i = 0; i < overlay.texts.size(); ++i)
             {
-                const char *text = g_overlayTexts[i].c_str();
+                const char *text = overlay.texts[i].c_str();
                 const ImVec2 size = ImGui::CalcTextSize(text);
-                const ImVec2 at(g_presentRect[0] + (g_overlayTextXY[2 * i] - g_sceneOffset[0]) * sx - size.x * 0.5f,
-                                g_presentRect[1] + (g_overlayTextXY[2 * i + 1] - g_sceneOffset[1]) * sy - size.y);
+                const ImVec2 at(g_presentRect[0] + (overlay.textXY[2 * i] - g_sceneOffset[0]) * sx - size.x * 0.5f,
+                                g_presentRect[1] + (overlay.textXY[2 * i + 1] - g_sceneOffset[1]) * sy - size.y);
                 list->AddRectFilled(ImVec2(at.x - 3.0f, at.y - 1.0f), ImVec2(at.x + size.x + 3.0f, at.y + size.y + 1.0f), 0xA0000000u, 3.0f);
-                list->AddText(at, g_overlayTextColors[i], text);
+                list->AddText(at, overlay.textColors[i], text);
             }
             list->PopClipRect();
         }

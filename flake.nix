@@ -55,7 +55,6 @@
             buildInputs = libsFor pkgs;
             nativeBuildInputs = toolsFor pkgs;
           } // args);
-          tfxcc = import ./nix/tfxcc.nix { inherit pkgs lib deps; };
           portable = ghr { portable = true; };
           native = ghr { portable = false; buildTests = true; };
           runtime = runtimeFor pkgs;
@@ -136,7 +135,9 @@
               grep -q "$message" all.txt || { echo "no '$message' in the output"; tail -30 all.txt; exit 1; }
             }
             expect_exit_1 "no display" "could not open the game window" env -u DISPLAY -u WAYLAND_DISPLAY ./GHR
-            Xvfb :77 -screen 0 1280x800x24 -nolisten tcp -extension GLX & xvfb=$!
+            # -noreset: GHR connects twice (the screen's shape, then the window); Xvfb alone starts over when its last client
+            # leaves and refused the second connection in one run (Dec 22)
+            Xvfb :77 -screen 0 1280x800x24 -nolisten tcp -noreset -extension GLX & xvfb=$!
             for i in $(seq 50); do [ -e /tmp/.X11-unix/X77 ] && break; sleep 0.1; done
             expect_exit_1 "X server without GLX" "could not create the game window" env DISPLAY=:77 ./GHR
             kill $xvfb
@@ -162,20 +163,6 @@
             touch $out
           '';
 
-          # tfx.glsl, the Vulkan renderer's main shader, in the variants tools/linux/check_tfx_variants.py derives from
-          # GSDeviceVK.cpp and the selector structs, compiled by the game's own shaderc build (nix/tfxcc.nix), as a
-          # release build compiles them and again as with UseDebugDevice (--debug).
-          # $out is the report without its "time:" line, so a --rebuild gives the same bytes.
-          tfxVariants = pkgs.runCommand "ghr-tfx-variants" { nativeBuildInputs = [ pkgs.python3 tfxcc ]; } ''
-            rc=0
-            timeout 1800 python3 -I ${src}/tools/linux/check_tfx_variants.py --compiler tfxcc --debug \
-              --jobs ''${NIX_BUILD_CORES:-0} > report.txt 2>&1 || rc=$?
-            cat report.txt
-            [ $rc -ne 124 ] || echo "tfx-variants: no result after 30 minutes (it takes under a minute); stopped"
-            grep -v '^time: ' report.txt > $out
-            exit $rc
-          '';
-
           # GHR's own binaries must need nothing newer than glibc 2.31 and no library the package lacks.
           portableCheck = pkgs.runCommand "ghr-portable-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
             cd ${src}
@@ -188,7 +175,7 @@
         in
         {
           packages = {
-            inherit portable native tfxcc;
+            inherit portable native;
             linux-stub = linuxStub;
             appimage-runtime = runtime;
             default = linuxStub;
@@ -202,7 +189,6 @@
             packaging-tests = packagingTests;
             flatpak-bundle = flatpakBundle;
             portable-binary = portableCheck;
-            tfx-variants = tfxVariants;
           };
           apps.package = {
             type = "app";

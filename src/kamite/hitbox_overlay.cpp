@@ -22,8 +22,9 @@
 // game thread. Each shape becomes line segments in world space, projected with the last world-to-screen matrix
 // cCamera_update built (camera.cpp's km_cam_matrix hook: the previous frame's, which is the camera that drew the
 // poses these shapes were built from - the game's hit tests run one frame behind its picture, and so does the
-// overlay, on purpose), clipped at the near plane in clip space, and sent to pcsx2gs as GS pixel coordinates
-// (pcsx2gs_set_overlay); the DLL subtracts the scene's XYOFFSET and maps the frame onto the window at each present.
+// overlay, on purpose), clipped at the near plane in clip space, and sent to the overlays as GS pixel coordinates
+// (host_ui's SetLines); they subtract the scene's XYOFFSET and map the frame onto the window at each present.
+// The show packet that puts that picture on the screen (the next frame's start, native/screen_draws.cpp) takes the lines along.
 // "Dump this frame" writes the shape list to godhand.log once (world space), for diffing a 30 fps frame against a
 // 60 fps one.
 //
@@ -42,12 +43,9 @@
 #include "kamite/debug_tools.h"
 #include "kamite/punish_fit.h"
 #include "runtime/ps2_memory.h"
-#include "runtime/gs/gs_pcsx2_backend.h"
+#include "kamite/render/ui/host_ui.h"
 
-#if __has_include("pcsx2gs_api.h")
-#include "pcsx2gs_api.h"
-#define KAMITE_HAS_GS_MENU 1
-#endif
+#include "runtime/ps2_ui.h"
 
 #include <algorithm>
 #include <atomic>
@@ -73,7 +71,7 @@ namespace kamite::hitbox_overlay
         constexpr float kNearW = 0.05f;
         constexpr int kCircleSegments = 16;
 
-        // Colours as the DLL's UI takes them: R in the low byte.
+        // Colours as the overlays take them: R in the low byte.
         constexpr uint32_t kAttack = 0xFF3030FFu, kHurt = 0xFFFF9040u, kOther = 0xFFB0B0B0u;
         constexpr uint32_t kDimAlpha = 0x50000000u;
 
@@ -85,7 +83,7 @@ namespace kamite::hitbox_overlay
         std::atomic<int> g_shapesSeen{0};   // game thread -> UI: live shapes this frame
         std::atomic<int> g_shapesDrawn{0};
         std::atomic<int> g_unknownKinds{0};
-        std::atomic<bool> g_dllTooOld{false};
+        std::atomic<bool> g_noOverlay{false};
         std::atomic<bool> g_haveMatrix{false};
         // Stage collision.
         constexpr uint32_t kScroll = 0x5CAE50u; // cCollisionScroll D_005CAE50
@@ -130,9 +128,9 @@ namespace kamite::hitbox_overlay
         std::vector<float> g_labelXY;     // game thread
         std::vector<uint32_t> g_labelColors;
         std::string g_labelTexts;
-        bool g_sentNoLabels = true;       // game thread: the DLL holds no labels
+        bool g_sentNoLabels = true;       // game thread: the overlay holds no labels
 
-        bool g_sentClear = true; // game thread: the DLL holds no lines
+        bool g_sentClear = true; // game thread: the overlay holds no lines
         bool g_collected = false; // game thread: collect() ran since the last frame start
 
         float g_matrix[16] = {};       // game thread: the last world-to-screen matrix (column-major as camera.cpp uses it)
@@ -283,7 +281,7 @@ namespace kamite::hitbox_overlay
         {
             if (!g_sentNoLabels)
             {
-                GSPcsx2Backend::SetOverlayText(nullptr, nullptr, nullptr, 0u);
+                kamite::host_ui::SetLabels(nullptr, nullptr, nullptr, 0u);
                 g_sentNoLabels = true;
             }
         }
@@ -291,7 +289,7 @@ namespace kamite::hitbox_overlay
         {
             if (!g_sentClear)
             {
-                GSPcsx2Backend::SetOverlay(nullptr, nullptr, 0u);
+                kamite::host_ui::SetLines(nullptr, nullptr, 0u);
                 g_sentClear = true;
             }
             clearLabels();
@@ -735,7 +733,7 @@ namespace kamite::hitbox_overlay
                 clearLabels();
                 return;
             }
-            GSPcsx2Backend::SetOverlayText(g_labelXY.data(), g_labelColors.data(), g_labelTexts.data(),
+            kamite::host_ui::SetLabels(g_labelXY.data(), g_labelColors.data(), g_labelTexts.data(),
                                            static_cast<uint32_t>(g_labelColors.size()));
             g_sentNoLabels = false;
         }
@@ -764,17 +762,17 @@ namespace kamite::hitbox_overlay
                 gatherHitboxes(rdram);
             if (collision)
                 gatherCollision(rdram);
-            const bool sent = GSPcsx2Backend::SetOverlay(g_lines.empty() ? nullptr : g_lines.data(),
+            const bool sent = kamite::host_ui::SetLines(g_lines.empty() ? nullptr : g_lines.data(),
                                                          g_colors.empty() ? nullptr : g_colors.data(),
                                                          static_cast<uint32_t>(g_colors.size()));
-            g_dllTooOld.store(!sent, std::memory_order_relaxed);
+            g_noOverlay.store(!sent, std::memory_order_relaxed);
             g_sentClear = g_lines.empty();
         }
     }
 
     void onFrame()
     {
-        // Move() did not run last frame (title screen, a menu that stops the game): the DLL would keep the last lines.
+        // Move() did not run last frame (title screen, a menu that stops the game): the overlay would keep the last lines.
         if (!g_collected)
             clear();
         g_collected = false;
@@ -793,11 +791,8 @@ namespace kamite::hitbox_overlay
         ps2xRegisterHostHook("km_hitbox_collect", &collect);
     }
 
-    void drawPanel(const Pcsx2GsUi *ui)
+    void drawPanel(const Ps2xUi *ui)
     {
-#if defined(KAMITE_HAS_GS_MENU)
-        if (ui->version < 4u)
-            return;
         ui->separator_text("Hitboxes");
         auto toggle = [&](const char *label, std::atomic<bool> &setting) {
             int on = setting.load() ? 1 : 0;
@@ -819,8 +814,8 @@ namespace kamite::hitbox_overlay
             ui->text_disabled(text);
             if (ui->button("Dump this frame to godhand.log##hbdump"))
                 g_dumpRequest.store(true);
-            if (g_dllTooOld.load())
-                ui->text_colored(0xFF4040FFu, "This pcsx2gs.dll has no overlay (older than the game): build again.");
+            if (g_noOverlay.load())
+                ui->text_colored(0xFF4040FFu, "This build has no overlays (no Dear ImGui).");
             else if (!g_haveMatrix.load())
                 ui->text_disabled("Waiting for the game's camera.");
         }
@@ -949,7 +944,7 @@ namespace kamite::hitbox_overlay
                                                                                       : "off",
                               w.twoWay ? "" : ", one-way");
                 // Folded by default; an unfolded window is drawn in the highlight colour in the room.
-                if (ui->version >= 4u && !ui->collapsing_header(label, 0))
+                if (!ui->collapsing_header(label, 0))
                 {
                     ui->pop_id();
                     continue;
@@ -1058,8 +1053,5 @@ namespace kamite::hitbox_overlay
         ui->same_line();
         ui->text_disabled(armed ? "Your own jump / slide marks and windows in every room will be lost."
                                 : "Every room's jump / slide marks and windows as the port ships them.");
-#else
-        (void)ui;
-#endif
     }
 }

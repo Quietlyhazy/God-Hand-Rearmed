@@ -9,7 +9,7 @@
 
 // xxHash, header only: PCSX2's copy (hd_textures.cpp includes it the same way).
 #define XXH_INLINE_ALL
-#include "../../thirdparty/pcsx2/3rdparty/include/xxhash.h"
+#include "../../thirdparty/xxhash/xxhash.h"
 
 #include <algorithm>
 #include <cctype>
@@ -85,13 +85,13 @@ namespace kamite::builtin_characters
         }
         void addTextureFolder(const fs::path &folder)
         {
-            const char *extra = std::getenv("PS2X_PCSX2_TEXTURE_EXTRA");
+            const char *extra = std::getenv("KAMITE_TEXTURE_EXTRA");
             std::string folders = extra ? extra : "";
             folders += (folders.empty() ? "" : "|") + utf8(folder);
 #if defined(_WIN32)
-            _putenv_s("PS2X_PCSX2_TEXTURE_EXTRA", folders.c_str());
+            _putenv_s("KAMITE_TEXTURE_EXTRA", folders.c_str());
 #else
-            setenv("PS2X_PCSX2_TEXTURE_EXTRA", folders.c_str(), 1);
+            setenv("KAMITE_TEXTURE_EXTRA", folders.c_str(), 1);
 #endif
         }
         std::string hex(uint64_t v)

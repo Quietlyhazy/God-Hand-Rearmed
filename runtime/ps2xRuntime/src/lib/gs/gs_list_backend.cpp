@@ -1,7 +1,7 @@
 #include "runtime/gs/gs_list_backend.h"
 
 #include "runtime/gs/gs_frame_list.h"
-#include "runtime/gs/gs_pcsx2_backend.h"
+#include "runtime/gs/gs_settings.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,7 +11,7 @@ namespace
 {
     std::atomic<GSListBackend::SnapshotFn> g_snapshot{nullptr};
 
-    // Bits per pixel in a host <-> local transfer (PCSX2's trbpp), as gs_pcsx2_backend.cpp has them
+    // Bits per pixel in a host <-> local transfer
     uint32_t transferBits(uint32_t psm)
     {
         switch (psm)
@@ -44,19 +44,13 @@ void GSListBackend::Reset()
     m_downloadLeft = 0u;
 }
 
-// The settings PCSX2's GS opened with, given to the renderer at the same moment (its first command)
+// GHR.ini's settings, given to the renderer at the front end's first command
 void GSListBackend::Settle()
 {
     if (m_settled)
         return;
     m_settled = true;
-    GSPcsx2Backend::SettleOurs();
-}
-
-void GSListBackend::VSync(const GSVSyncRegs &)
-{
-    Settle();
-    GSPcsx2Backend::OursVSync();
+    ps2x::gs::settleRenderer();
 }
 
 void GSListBackend::BeginTransfer(const GSTransferCommand &command)
@@ -82,7 +76,7 @@ uint32_t GSListBackend::ConsumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
     return count;
 }
 
-// Save states (ps2_save_state.cpp GSVR): the renderer's GS memory, its targets written back, as PCSX2's save_vram
+// Save states (ps2_save_state.cpp GSVR): the renderer's GS memory, its targets written back,
 void GSListBackend::SnapshotVram(std::vector<uint8_t> &out) const
 {
     if (ps2x::gs::frame::on())

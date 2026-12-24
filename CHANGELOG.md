@@ -2,6 +2,31 @@
 
 Newest first, one line per change; the code comments say how.
 
+## December 23, 2026
+
+- Fix: no thin bright line above the title screen's copyright text any more (the game's own; higher resolutions showed it).
+- Fix: a very slow frame no longer drops the free camera (and the radar's glow) for a moment.
+- Fix: F2 > Debug's hitboxes and room walls no longer jitter against the picture when the camera moves.
+- Fix: F2 > Graphics names the graphics API that is really drawing.
+- GHR.ini: the settings named after PCSX2 have our own names now (KAMITE_*); an older file is brought over at the first start.
+- Removed: GHR.ini's Renderer and shader warm-up settings (nothing read them since the new renderer).
+- RecompLauncher: Graphics API offers Direct3D 12, Vulkan and OpenGL ES; the settings list follows the launcher's again.
+- Internal: a replay runs with the reference's graphics settings, whatever GHR.ini holds.
+
+## December 22, 2026
+
+- Fix: with Precise Depth on, far scenery no longer shows layered patches, nor dashed lines along the seams where walls, cliffs and buildings meet.
+- F2: Precise depth's description says what it does now.
+- Fix: Demon Shannon's pulsing head no longer jumps for a moment once a pulse at 60 FPS.
+- Fix: looping animations no longer twitch for one frame each time they start over at 60 FPS.
+- Fix: a new Graphics API in OPTIONS says again that it applies from the next start.
+- Removed: the GIF dump and Draw dump keys (they did nothing since the new renderer).
+- Removed: PCSX2's renderer and what came with it (pcsx2gs.dll, shaderc_shared.dll, their shaders and cache); the launcher deletes an older version's leftovers.
+- Graphics API: Direct3D 11 is gone from the list (it already drew with Direct3D 12).
+- Internal: the runtime's own old renderers are gone; GHR draws with its own renderer alone.
+- Internal: PCSX2's GS can no longer be switched back on; the game talks to the renderer and its overlays directly.
+- Internal: the screen filters and the glow are no longer read from PS2 packets, also right after loading an older save state.
+
 ## December 20, 2026
 
 - Fix: effects that darken the picture take off exactly what they do on the PS2 (up to 2 of 255 too little before).

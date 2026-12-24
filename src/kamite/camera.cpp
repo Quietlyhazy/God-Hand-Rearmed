@@ -43,7 +43,7 @@
 #include "kamite/function_hooks.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h" // GPR_U32
-#include "runtime/gs/gs_pcsx2_backend.h"
+#include "runtime/gs/gs_settings.h"
 #include "runtime/ps2_game_menu.h"
 
 #include <algorithm>
@@ -57,10 +57,7 @@
 #include <unordered_map>
 #include <string>
 
-#if __has_include("pcsx2gs_api.h")
-#include "pcsx2gs_api.h"
-#define KAMITE_HAS_GS_MENU 1
-#endif
+#include "runtime/ps2_ui.h"
 
 namespace kamite
 {
@@ -76,9 +73,9 @@ namespace kamite
         std::atomic<float> g_closerPercent{100.0f};
         std::atomic<float> g_tiltDegrees{0.0f};
         std::atomic<bool> g_enemyView{true};
-        std::atomic<bool> g_depthOfField{true}; // [Video] DepthOfField (PS2X_PCSX2_DOF), the Graphics tab
-        std::atomic<bool> g_preciseDepth{true}; // [Video] PreciseDepth (PS2X_PCSX2_PRECISE_DEPTH), the Graphics tab
-        std::atomic<bool> g_perspectiveShading{true}; // [Video] PerspectiveShading (PS2X_PCSX2_PERSPECTIVE_SHADING)
+        std::atomic<bool> g_depthOfField{true}; // [Video] DepthOfField (KAMITE_DEPTH_OF_FIELD), the Graphics tab
+        std::atomic<bool> g_preciseDepth{true}; // [Video] PreciseDepth (KAMITE_PRECISE_DEPTH), the Graphics tab
+        std::atomic<bool> g_perspectiveShading{true}; // [Video] PerspectiveShading (KAMITE_PERSPECTIVE_SHADING)
         float g_aspect = kNativeAspect;
         std::filesystem::path g_iniPath;
 
@@ -406,13 +403,13 @@ namespace kamite
         // the player) is projected to the screen; the oval's radii are SeeThroughWidth / SeeThroughHeight metres at his
         // distance. The renderer gets the eye and the inverse of the camera's matrix, rebuilds each pixel's place in
         // the world, and dissolves what lies inside the oval and nearer the eye than Gene by SeeThroughMargin (full
-        // 0.3 m further), the ground below his middle excepted (pcsx2gs: pcsx2gs_set_option "see_through",
+        // 0.3 m further), the ground below his middle excepted (the renderer's option "see_through",
         // GSRendererHW::ApplySeeThrough, tfx.fx SeeThroughHides: an ordered dither, densest in the middle, thinning
         // over the soft edge). Gene and the enemies round him are at his distance or beyond; the HUD has no depth test.
         // Oct 2026: the cut was a depth (two points projected in front of him) with a 1 m margin and a 0.8 m ramp:
         // a wall less than ~1.8 m in front of him stayed (mostly) whole, and the floor before his feet dissolved in
         // stripes of dither as its depth changed down the screen.
-        // Only while the player camera's own logic runs (gameplay: not in cutscenes); the DLL turns the oval off by
+        // Only while the player camera's own logic runs (gameplay: not in cutscenes); the renderer turns the oval off by
         // itself when no frame brings one. Nov 6 (K): on only while a sight line to Gene or an enemy in the oval is
         // blocked by the stage's collision (sightBlocked, faded in and out), and the ground that stays is what lies
         // below his feet + 0.3 m (was his middle: sills and ledges stayed whole).
@@ -598,7 +595,7 @@ namespace kamite
         void seeThroughOff()
         {
             if (g_seeSent)
-                GSPcsx2Backend::SetOption("see_through", "0");
+                ps2x::gs::setOption("see_through", "0");
             g_seeSent = false;
         }
 
@@ -897,7 +894,7 @@ namespace kamite
                               g_seeWall.load(std::memory_order_relaxed) / 100.0f);
             if (!g_seeSent)
                 KM_TRACE(Game, "see-through on: " << text);
-            g_seeSent = GSPcsx2Backend::SetOption("see_through", text);
+            g_seeSent = ps2x::gs::setOption("see_through", text);
             g_seeReadout[0].store(ox - 2048.0f, std::memory_order_relaxed);
             g_seeReadout[1].store(oy - 2048.0f, std::memory_order_relaxed);
             g_seeReadout[2].store(orx, std::memory_order_relaxed);
@@ -1218,17 +1215,16 @@ namespace kamite
             g_preciseDepth = ini.getBool("Video", "PreciseDepth", true);
             g_perspectiveShading = ini.getBool("Video", "PerspectiveShading", true);
             loadExtras(ini);
-            GSPcsx2Backend::SetOption("precise_depth", g_preciseDepth.load() ? "1" : "0");
-            GSPcsx2Backend::SetOption("perspective_shading", g_perspectiveShading.load() ? "1" : "0");
-            GSPcsx2Backend::SetOption("dof", g_depthOfField.load() ? "1" : "0");
+            ps2x::gs::setOption("precise_depth", g_preciseDepth.load() ? "1" : "0");
+            ps2x::gs::setOption("perspective_shading", g_perspectiveShading.load() ? "1" : "0");
+            ps2x::gs::setOption("dof", g_depthOfField.load() ? "1" : "0");
             if (!quiet)
                 setStatus("Back to the values in GHR.ini.");
         }
 
         // ---- F2 menu: the Camera tab ------------------------------------------------------------------------------
 
-#if defined(KAMITE_HAS_GS_MENU)
-        void slider(const Pcsx2GsUi *ui, const char *label, std::atomic<float> &setting, float low, float high, const char *format)
+        void slider(const Ps2xUi *ui, const char *label, std::atomic<float> &setting, float low, float high, const char *format)
         {
             float value = setting.load(std::memory_order_relaxed);
             ui->set_next_width(340.0f);
@@ -1236,13 +1232,8 @@ namespace kamite
                 setting.store(value, std::memory_order_relaxed);
         }
 
-        void drawCameraPanel(const Pcsx2GsUi *ui)
+        void drawCameraPanel(const Ps2xUi *ui)
         {
-            if (ui->version < 3u)
-            {
-                ui->text_wrapped("This pcsx2gs.dll is older than the game: build again to get the camera controls.");
-                return;
-            }
             ui->text_wrapped("Changes apply at once. Turn on \"Keep playing\" above to walk around and fight while you "
                              "tune with the mouse.");
             ui->separator_text("Presets");
@@ -1334,15 +1325,14 @@ namespace kamite
             ui->text_disabled(preset.c_str());
         }
 
-        // The Graphics tab: switches the renderer applies at once (pcsx2gs_set_option).
-        void drawGraphicsPanel(const Pcsx2GsUi *ui)
+        // The Graphics tab: switches the renderer applies at once.
+        void drawGraphicsPanel(const Ps2xUi *ui)
         {
             int dof = g_depthOfField.load() ? 1 : 0;
             if (ui->checkbox("Depth of field##dof", &dof))
             {
                 g_depthOfField = dof != 0;
-                if (!GSPcsx2Backend::SetOption("dof", dof ? "1" : "0"))
-                    setStatus("This pcsx2gs.dll cannot switch it while playing: build again.");
+                ps2x::gs::setOption("dof", dof ? "1" : "0");
             }
             ui->text_disabled("The game's blur of the distance: a small blurred copy of the picture blended over it by "
                               "depth. At high internal resolutions its edges show as dark, jagged fringes that "
@@ -1351,18 +1341,16 @@ namespace kamite
             if (ui->checkbox("Precise depth##precise", &precise))
             {
                 g_preciseDepth = precise != 0;
-                if (!GSPcsx2Backend::SetOption("precise_depth", precise ? "1" : "0"))
-                    setStatus("This pcsx2gs.dll cannot switch it while playing: build again.");
+                ps2x::gs::setOption("precise_depth", precise ? "1" : "0");
             }
             ui->text_disabled("The game's 16-bit depth is coarse in the distance, so surfaces that meet there cut into "
                               "each other in jagged, shifting slivers (on the PS2 too, under a pixel). On: the renderer "
-                              "takes each surface's exact depth from its texture perspective instead. Off: as the PS2.");
+                              "uses each surface's depth as the game works it out, before it is cut to whole steps. Off: as the PS2.");
             int perspective = g_perspectiveShading.load() ? 1 : 0;
             if (ui->checkbox("Perspective shading##perspshade", &perspective))
             {
                 g_perspectiveShading = perspective != 0;
-                if (!GSPcsx2Backend::SetOption("perspective_shading", perspective ? "1" : "0"))
-                    setStatus("This pcsx2gs.dll cannot switch it while playing: build again.");
+                ps2x::gs::setOption("perspective_shading", perspective ? "1" : "0");
             }
             ui->text_disabled("The PS2 spreads a surface's lighting and shadows evenly across the screen instead of along "
                               "the surface, so the floor's shading near the camera shifts, darker and lighter, as the "
@@ -1379,7 +1367,6 @@ namespace kamite
                 }
             }
         }
-#endif
     }
 
     void reloadCameraSettings() { revertToIni(true); }
@@ -1433,12 +1420,12 @@ namespace kamite
         {
             const char *text = std::getenv("KAMITE_ENEMY_VIEW");
             g_enemyView = !(text && *text == '0');
-            const char *precise = std::getenv("PS2X_PCSX2_PRECISE_DEPTH");
-            g_preciseDepth = !(precise && *precise == '0'); // the DLL reads the same variable when it opens
-            const char *shading = std::getenv("PS2X_PCSX2_PERSPECTIVE_SHADING");
-            g_perspectiveShading = !(shading && *shading == '0'); // the DLL reads the same variable when it opens
-            const char *dof = std::getenv("PS2X_PCSX2_DOF");
-            g_depthOfField = !(dof && *dof == '0'); // the DLL reads the same variable when it opens
+            const char *precise = std::getenv("KAMITE_PRECISE_DEPTH");
+            g_preciseDepth = !(precise && *precise == '0'); // the renderer reads the same variable when it opens
+            const char *shading = std::getenv("KAMITE_PERSPECTIVE_SHADING");
+            g_perspectiveShading = !(shading && *shading == '0'); // the renderer reads the same variable when it opens
+            const char *dof = std::getenv("KAMITE_DEPTH_OF_FIELD");
+            g_depthOfField = !(dof && *dof == '0'); // the renderer reads the same variable when it opens
         }
         {
             IniFile ini;
@@ -1489,7 +1476,6 @@ namespace kamite
                                                << (g_enemyView.load() ? "on" : "off") << "; see-through: "
                                                << (g_seeThrough.load() ? "on" : "off"));
         modern::install(); // the Control Style (its Controls tab comes after Camera and Graphics)
-#if defined(KAMITE_HAS_GS_MENU)
         static bool s_panel = false;
         if (!s_panel)
         {
@@ -1498,7 +1484,6 @@ namespace kamite
             ps2x::menu::addPanel("Camera", &drawCameraPanel);
             ps2x::menu::addPanel("Graphics", &drawGraphicsPanel);
         }
-#endif
     }
 }
 

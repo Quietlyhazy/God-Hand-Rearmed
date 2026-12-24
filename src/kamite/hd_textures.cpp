@@ -2,7 +2,7 @@
 #include "kamite/hd_textures.h"
 
 #include "kamite/log.h"
-#include "runtime/gs/gs_pcsx2_backend.h"
+#include "runtime/gs/gs_settings.h"
 #include "runtime/ps2_game_menu.h"
 
 // raylib's PNG reader/writer (stb_image, already in the exe through the runtime's window). Its global ::Image is a
@@ -11,7 +11,7 @@
 
 // xxHash, header only: PCSX2's copy (the same XXH3-64 its texture cache hashes with).
 #define XXH_INLINE_ALL
-#include "../../thirdparty/pcsx2/3rdparty/include/xxhash.h"
+#include "../../thirdparty/xxhash/xxhash.h"
 
 #include <algorithm>
 #include <atomic>
@@ -106,12 +106,12 @@ namespace kamite::hd_textures
         g_exeDir = exeDir;
         // The port's own images (the button prompts) are always used; "Replacement Textures" off only leaves the mods'
         // and packs' out (K, Nov 1 and Nov 22).
-        const char *textures = std::getenv("PS2X_PCSX2_TEXTURES");
+        const char *textures = std::getenv("KAMITE_TEXTURES");
         g_packOn.store(!(textures && *textures == '0'), std::memory_order_relaxed);
         std::error_code ec;
 
         // The layers: the mods' texture folders (mods.cpp, the winner first), then the Texture Pack Folder.
-        if (const char *first = std::getenv("PS2X_PCSX2_TEXTURE_FIRST"); first && *first)
+        if (const char *first = std::getenv("KAMITE_TEXTURE_FIRST"); first && *first)
         {
             const std::string text = first;
             for (size_t start = 0; start <= text.size();)
@@ -126,7 +126,7 @@ namespace kamite::hd_textures
             }
         }
         fs::path pack;
-        if (const char *dir = std::getenv("PS2X_PCSX2_TEXTURE_DIR"); dir && *dir)
+        if (const char *dir = std::getenv("KAMITE_TEXTURE_DIR"); dir && *dir)
         {
             const fs::path folder(reinterpret_cast<const char8_t *>(dir));
             pack = fs::is_directory(folder / "replacements", ec) ? folder / "replacements" : folder;
@@ -166,8 +166,8 @@ namespace kamite::hd_textures
         }
         // The GS's folders for the start: the layers while on, none while off; PCSX2's own pack folder never (the
         // layers hold it).
-        setEnv("PS2X_PCSX2_TEXTURE_FIRST", g_packOn.load(std::memory_order_relaxed) ? g_layersText : std::string());
-        setEnv("PS2X_PCSX2_TEXTURE_DIR", "");
+        setEnv("KAMITE_TEXTURE_FIRST", g_packOn.load(std::memory_order_relaxed) ? g_layersText : std::string());
+        setEnv("KAMITE_TEXTURE_DIR", "");
 
         g_generated = exeDir / "cache" / "hd-textures";
         fs::create_directories(g_generated, ec);
@@ -180,10 +180,10 @@ namespace kamite::hd_textures
                 if (entry.is_regular_file(ec))
                     fs::remove(entry.path(), ec);
             g_enabled = true;
-            const char *extra = std::getenv("PS2X_PCSX2_TEXTURE_EXTRA");
+            const char *extra = std::getenv("KAMITE_TEXTURE_EXTRA");
             std::string folders = extra ? extra : "";
             folders += (folders.empty() ? "" : "|") + utf8(g_generated);
-            setEnv("PS2X_PCSX2_TEXTURE_EXTRA", folders);
+            setEnv("KAMITE_TEXTURE_EXTRA", folders);
         }
         KM_INFO(Boot, "hd textures: " << summary() << (g_packOn.load(std::memory_order_relaxed) ? ", on" : ", off (Replacement Textures)")
                                       << "; the port's own in " << utf8(g_generated));
@@ -197,8 +197,8 @@ namespace kamite::hd_textures
     void setPackOn(bool on)
     {
         g_packOn.store(on, std::memory_order_relaxed);
-        const bool sent = GSPcsx2Backend::SetOption("texture_first", on ? g_layersText.c_str() : "");
-        KM_INFO(Game, "hd textures: replacement textures " << (on ? "on" : "off") << (sent ? "" : " (the GS is not up: from its start)"));
+        ps2x::gs::setOption("texture_first", on ? g_layersText.c_str() : "");
+        KM_INFO(Game, "hd textures: replacement textures " << (on ? "on" : "off"));
         ps2x::menu::notify(on ? "Replacement textures: ON" : "Replacement textures: OFF", 2.0f);
     }
 
@@ -209,7 +209,7 @@ namespace kamite::hd_textures
             ps2x::menu::notify("Replacement textures are off", 2.0f);
             return;
         }
-        GSPcsx2Backend::SetOption("texture_reload", "1");
+        ps2x::gs::setOption("texture_reload", "1");
         KM_INFO(Game, "hd textures: replacement textures read again");
         ps2x::menu::notify("Replacement textures reloaded", 2.0f);
     }
